@@ -74,51 +74,34 @@ const create = <T extends Obj>(initObj: InitObj<T>): (() => T) => {
             return actions.current[key];
           }
 
-          // action utils
-          const fnGetter = (fnTarget: T[K], fnKey: string) => {
-            if (fnKey === 'loading' && !('loading' in fnTarget)) {
-              fnTarget.loading = false;
-            }
-            return fnTarget[fnKey];
-          };
-
-          const addLoading = (fnTarget: T[K]) => {
-            if ('loading' in fnTarget) {
-              actions.current[key].loading = true;
-              dispatch();
-              setTimeout(() => {
-                actions.current[key].loading = false;
-              });
-            }
-          };
-
           // init actions.current
           if (__DEV__ && !(key in obj)) {
             throw new Error(`${key as string} not exist`);
           }
 
           const rawFn = obj[key];
-          const fakeFn = (() => {}) as T[K];
+          let pending = 0;
+          let observed = false;
+          const settle = () => {
+            pending -= 1;
+            if (pending === 0) dispatch();
+          };
 
-          actions.current[key] = new Proxy(fakeFn, {
-            get: fnGetter,
-            apply: (fnTarget: T[K], _this, args) => {
-              addLoading(fnTarget);
-              const res = rawFn(...args);
-
-              if (typeof res?.then !== 'function') {
-                actions.current[key] = rawFn;
-                return res;
+          actions.current[key] = new Proxy((() => {}) as T[K], {
+            get(fnTarget: T[K], fnKey: string) {
+              if (fnKey === 'loading') {
+                observed = true;
+                return pending > 0;
               }
-
-              actions.current[key] = new Proxy(fakeFn, {
-                get: fnGetter,
-                apply: (newFnTarget: T[K], _newThis, newArgs) => {
-                  addLoading(newFnTarget);
-                  return rawFn(...newArgs);
-                },
-              });
-
+              return fnTarget[fnKey];
+            },
+            apply(_target, _this, args) {
+              const res = rawFn(...args);
+              if (observed && typeof res?.then === 'function') {
+                pending += 1;
+                if (pending === 1) dispatch();
+                Promise.resolve(res).then(settle, settle);
+              }
               return res;
             },
           });

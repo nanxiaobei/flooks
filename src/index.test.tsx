@@ -1,5 +1,11 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+} from '@testing-library/react';
 import ReactDOM from 'react-dom';
 import { expect, test, vi } from 'vitest';
 import create from './index';
@@ -78,4 +84,71 @@ test('create', async () => {
 
 test('create.config', () => {
   create.config({ batch: ReactDOM.unstable_batchedUpdates });
+});
+
+const isLoading = (action: object) =>
+  (action as { readonly loading: boolean }).loading;
+
+test('loading lasts until all calls settle without a store update', async () => {
+  const useStore = create(() => ({
+    save: (request: Promise<string>) => request,
+  }));
+  const { result } = renderHook(() => {
+    const { save } = useStore();
+    return { save, loading: isLoading(save) };
+  });
+  const { save } = result.current;
+  let resolve!: (value: string) => void;
+  const pending = new Promise<string>((done) => {
+    resolve = done;
+  });
+
+  expect(result.current.loading).toBe(false);
+  act(() => {
+    expect(save(pending)).toBe(pending);
+  });
+  expect(result.current.loading).toBe(true);
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  expect(isLoading(save)).toBe(true);
+
+  await act(async () => {
+    await expect(result.current.save(Promise.resolve('second'))).resolves.toBe(
+      'second',
+    );
+  });
+  expect(result.current.loading).toBe(true);
+
+  await act(async () => {
+    resolve('first');
+    await pending;
+  });
+  expect(result.current.loading).toBe(false);
+});
+
+test('a rejected action clears loading and propagates the error', async () => {
+  const useStore = create(() => ({
+    async fail() {
+      throw new Error('failed');
+    },
+  }));
+  const { result } = renderHook(() => {
+    const { fail } = useStore();
+    return { fail, loading: isLoading(fail) };
+  });
+  await act(async () => {
+    await expect(result.current.fail()).rejects.toThrow('failed');
+  });
+  expect(result.current.loading).toBe(false);
+});
+
+test('an unobserved action does not cause extra renders', async () => {
+  const useStore = create(() => ({ save: async () => 'saved' }));
+  const renderStore = vi.fn(() => useStore().save);
+  const { result } = renderHook(renderStore);
+  await act(async () => {
+    await result.current();
+  });
+  expect(renderStore).toHaveBeenCalledTimes(1);
 });
